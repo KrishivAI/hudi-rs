@@ -20,7 +20,6 @@ use crate::avro_to_arrow::to_arrow_schema;
 use crate::config::table::BaseFileFormatValue;
 use crate::config::table::HudiTableConfig;
 use crate::error::{CoreError, Result};
-use crate::file_group::base_file::lance::LanceBaseFileReader;
 use crate::file_group::base_file::parquet::ParquetBaseFileReader;
 use crate::metadata::commit::HoodieCommitMetadata;
 use crate::schema::avro_names::resolve_null_namespace_references;
@@ -173,11 +172,6 @@ async fn read_schema_by_extension(path: &str, storage: &Arc<Storage>) -> Result<
                 .get_schema(path)
                 .await?,
         )),
-        Some(BaseFileFormatValue::Lance) => Ok(Some(
-            LanceBaseFileReader::new(storage.clone())
-                .get_schema(path)
-                .await?,
-        )),
         _ => Ok(None),
     }
 }
@@ -303,6 +297,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "fork: no Lance reader"]
     async fn test_resolve_schema_from_base_file_lance_path() {
         use hudi_test::SampleTable;
         use url::Url;

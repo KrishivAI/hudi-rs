@@ -35,9 +35,6 @@ pub mod gold_options;
 pub mod util;
 pub mod variant;
 
-#[cfg(feature = "datafusion")]
-pub mod v9_verification;
-
 static EXTRACT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

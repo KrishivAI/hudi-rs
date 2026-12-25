@@ -147,10 +147,15 @@ impl TypedVariantPath {
         let path = path
             .iter()
             .map(|part| match part {
-                VariantPathElement::Field { name } => VariantPathElement::field(name.to_string()),
-                VariantPathElement::Index { index } => VariantPathElement::index(*index),
+                VariantPathElement::Field { name } => {
+                    Ok(VariantPathElement::field(name.to_string()))
+                }
+                VariantPathElement::Index { index } => Ok(VariantPathElement::index(*index)),
+                VariantPathElement::ListElement => Err(CoreError::Unsupported(
+                    "a list wildcard in a Variant path".to_string(),
+                )),
             })
-            .collect();
+            .collect::<Result<_>>()?;
         Ok(Self {
             elements: path,
             target: as_type,
@@ -289,7 +294,7 @@ impl VariantPredicate {
             .iter()
             .map(|part| match part {
                 VariantPathElement::Field { name } => Some(name.as_ref()),
-                VariantPathElement::Index { .. } => None,
+                VariantPathElement::Index { .. } | VariantPathElement::ListElement => None,
             })
             .collect::<Option<Vec<_>>>()?;
         Some((

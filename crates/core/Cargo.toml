@@ -64,7 +64,7 @@ foldhash = { workspace = true }
 rocksdb = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 chrono = { workspace = true }
-chrono-tz = { workspace = true }
+jiff = { workspace = true }
 lazy_static = { workspace = true }
 log = { workspace = true }
 log-once = { workspace = true }
@@ -76,7 +76,7 @@ strum_macros = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
 md-5 = { workspace = true }
-xxhash-rust = { workspace = true }
+twox-hash = { workspace = true }
 
 # runtime / async
 async-recursion = { workspace = true }
@@ -91,28 +91,11 @@ prost = { workspace = true }
 # compression
 flate2 = { workspace = true }
 
-# lance
-# lance-encoding and lance-file generate Rust code from .proto files via
-# prost-build at compile time, which shells out to `protoc`. Any build of
-# hudi-core (CI, Docker, local dev, downstream consumers) must therefore
-# have `protoc` available on PATH — there is no opt-out.
-lance-core = { version = "15.0.0" }
-lance-encoding = { version = "15.0.0" }
-lance-file = { version = "15.0.0" }
-lance-io = { version = "15.0.0" }
-# Lance is built on object_store 0.14 while the workspace is on 0.13; the
-# Lance reader wraps the workspace's store in Lance's `ObjectStore` trait; see
-# `file_group::base_file::lance_object_store`. Drop it once the majors line up.
-object_store-lance = { package = "object_store", version = "0.14.2", default-features = false }
-
-# datafusion
-datafusion = { workspace = true, optional = true }
-datafusion-expr = { workspace = true, optional = true }
-datafusion-common = { workspace = true, optional = true }
-datafusion-physical-expr = { workspace = true, optional = true }
 percent-encoding = { workspace = true }
 
 [dev-dependencies]
+# Tests move arrays through the C data interface.
+arrow = { workspace = true, features = ["ffi"] }
 hudi-test = { path = "../test" }
 serial_test = { workspace = true }
 # Also a regular dependency, but only an optional one behind `spill-rocksdb`.
@@ -126,7 +109,7 @@ tokio = { workspace = true, features = ["test-util"] }
 result_large_err = "allow"
 
 [features]
-default = ["spill-rocksdb"]
+default = []
 
 # The merge-on-read merge map's on-disk tier, which it spills to when a file
 # group's log records exceed `hoodie.memory.merge.max.size`.
@@ -142,10 +125,3 @@ default = ["spill-rocksdb"]
 # that would spill fails with a message naming this feature rather than growing
 # unbounded.
 spill-rocksdb = ["dep:rocksdb", "dep:tempfile"]
-
-datafusion = [
-    "dep:datafusion",
-    "datafusion-expr",
-    "datafusion-common",
-    "datafusion-physical-expr",
-]

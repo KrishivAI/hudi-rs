@@ -1176,7 +1176,7 @@ impl ParquetBaseFileReader {
         row_index_column: Option<&str>,
     ) -> Result<ArrowReaderMetadata> {
         let footer = file.metadata.metadata();
-        if footer.column_index().is_some() && footer.offset_index().is_some() {
+        if footer.page_index().is_some_and(|index| index.is_complete()) {
             return Ok(file.metadata.clone());
         }
         let mut loader = ParquetMetaDataReader::new_with_metadata(footer.as_ref().clone())
@@ -1845,7 +1845,7 @@ mod tests {
             move |footer: &ParquetMetaData, _: &[usize]| {
                 asked_by_reader.fetch_add(1, Relaxed);
                 // The reader loads the page index before asking.
-                footer.offset_index().map(|_| {
+                footer.page_index().map(|_| {
                     RowSelection::from(vec![
                         RowSelector::skip(8),
                         RowSelector::select(4),
@@ -2960,14 +2960,14 @@ mod tests {
                     );
                 }
             }
-            let offset_index = meta.metadata().offset_index().unwrap();
-            for (column, pages) in offset_index[2].iter().enumerate() {
+            let page_index = meta.metadata().page_index().unwrap();
+            for column in 0..meta.metadata().row_group(2).num_columns() {
                 let whole = chunk(meta.metadata(), 2, column);
                 assert!(
                     !fetches.contains(&whole),
                     "column {column} of the partly selected group was fetched whole"
                 );
-                let page = &pages.page_locations()[0];
+                let page = &page_index.page_locations(2, column).unwrap()[0];
                 let skipped =
                     page.offset as u64..page.offset as u64 + page.compressed_page_size as u64;
                 assert!(
@@ -3735,7 +3735,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(counts.gets() - before, 1, "the page index came with it");
-        assert!(footer.column_index().is_some() && footer.offset_index().is_some());
+        assert!(footer.page_index().is_some_and(|index| index.is_complete()));
     }
 
     /// A merging read's seed: [`ParquetBaseFileReader::seed_row_group`]

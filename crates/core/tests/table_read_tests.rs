@@ -2996,6 +2996,7 @@ mod lance_tables {
     }
 
     #[tokio::test]
+    #[ignore = "fork: no Lance reader"]
     async fn test_v9_lance_nonpartitioned_cow_snapshot_applies_hudi_updates_deletes_and_inserts()
     -> Result<()> {
         let batch = read_lance_table(
@@ -3062,6 +3063,7 @@ mod lance_tables {
     }
 
     #[tokio::test]
+    #[ignore = "fork: no Lance reader"]
     async fn test_v9_lance_txns_nonpart_cow_snapshot_applies_updates_deletes_and_inserts()
     -> Result<()> {
         let batch = read_lance_table(
@@ -3074,6 +3076,7 @@ mod lance_tables {
     }
 
     #[tokio::test]
+    #[ignore = "fork: no Lance reader"]
     async fn test_v9_lance_txns_simple_cow_snapshot_applies_updates_deletes_and_inserts()
     -> Result<()> {
         let batch = read_lance_table(
@@ -3086,6 +3089,7 @@ mod lance_tables {
     }
 
     #[tokio::test]
+    #[ignore = "fork: no Lance reader"]
     async fn test_v9_trips_lance_cow_snapshot_applies_updates_deletes_and_inserts() -> Result<()> {
         let batch = read_lance_table(
             QuickstartTripsTable::V9TripsLance.url_to_cow(),
@@ -3115,6 +3119,7 @@ mod lance_tables {
     }
 
     #[tokio::test]
+    #[ignore = "fork: no Lance reader"]
     async fn test_v9_lance_nonhivestyle_mor_snapshot_merges_available_log_update_and_base_files()
     -> Result<()> {
         let batch = read_lance_table(
@@ -3159,6 +3164,7 @@ mod lance_tables {
     }
 
     #[tokio::test]
+    #[ignore = "fork: no Lance reader"]
     async fn test_v9_trips_lance_mor_snapshot_merges_available_log_update_and_base_files()
     -> Result<()> {
         let batch = read_lance_table(
@@ -3186,6 +3192,7 @@ mod lance_tables {
     }
 
     #[tokio::test]
+    #[ignore = "fork: no Lance reader"]
     async fn test_v9_lance_nonpartitioned_cow_read_uses_extension_fallback_without_format_config()
     -> Result<()> {
         // Safe because this test asks for a fresh extraction before mutating
@@ -3238,6 +3245,7 @@ mod lance_tables {
     /// rows, so a shape that starts returning something different fails here
     /// rather than in whichever downstream test happens to notice.
     #[tokio::test]
+    #[ignore = "fork: no Lance reader"]
     async fn test_v9_lance_nonhivestyle_mor_read_resolves_format_from_path_per_reader_version()
     -> Result<()> {
         // Safe because this asks for a fresh extraction before mutating
@@ -3368,6 +3376,7 @@ mod lance_tables {
     /// literal rows: what matters is that swapping the engine under a Lance base
     /// file does not change what a read-optimized scan returns.
     #[tokio::test]
+    #[ignore = "fork: no Lance reader"]
     async fn test_v9_lance_nonhivestyle_mor_read_optimized_agrees_across_reader_versions()
     -> Result<()> {
         // Safe because this asks for a fresh extraction before mutating

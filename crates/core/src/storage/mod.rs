@@ -491,14 +491,6 @@ impl Storage {
         )
     }
 
-    #[cfg(feature = "datafusion")]
-    pub fn register_object_store(
-        &self,
-        runtime_env: Arc<datafusion::execution::runtime_env::RuntimeEnv>,
-    ) {
-        runtime_env.register_object_store(self.base_url.as_ref(), self.object_store.clone());
-    }
-
     #[cfg(test)]
     /// Get basic file metadata (name, size) without loading the file content.
     async fn get_file_metadata_not_populated(&self, relative_path: &str) -> Result<FileMetadata> {

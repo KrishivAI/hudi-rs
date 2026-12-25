@@ -245,7 +245,7 @@ fn page_selection(
     row_groups: &[usize],
 ) -> Option<RowSelection> {
     // Without both halves of the page index there is nothing to judge pages by.
-    if metadata.column_index().is_none() || metadata.offset_index().is_none() {
+    if metadata.page_index().is_none_or(|index| !index.is_complete()) {
         return None;
     }
     let parquet_schema = metadata.file_metadata().schema_descr();
@@ -306,15 +306,14 @@ fn column_page_selection(
     row_group: usize,
     num_rows: usize,
 ) -> Option<RowSelection> {
-    let column_index = metadata.column_index()?;
-    let offset_index = metadata.offset_index()?;
+    let page_index = metadata.page_index()?.as_ref();
     let column = converter.parquet_column_index()?;
-    let locations = offset_index.get(row_group)?.get(column)?.page_locations();
+    let locations = page_index.page_locations(row_group, column)?;
     let mins = converter
-        .data_page_mins(column_index, offset_index, [&row_group])
+        .data_page_mins(page_index, [&row_group])
         .ok()?;
     let maxes = converter
-        .data_page_maxes(column_index, offset_index, [&row_group])
+        .data_page_maxes(page_index, [&row_group])
         .ok()?;
     if locations.is_empty() || mins.len() != locations.len() || maxes.len() != locations.len() {
         return None;
@@ -547,7 +546,7 @@ mod tests {
         .clone();
         assert_eq!(footer.num_row_groups(), 1);
         assert_eq!(
-            footer.offset_index().unwrap()[0][0].page_locations().len(),
+            footer.page_index().unwrap().num_data_pages(0, 0).unwrap(),
             10
         );
 
@@ -618,10 +617,10 @@ mod tests {
             .iter()
             .position(|c| c.name() == "n")
             .unwrap();
-        let pages = footer.offset_index().unwrap()[0][n].page_locations();
+        let pages = footer.page_index().unwrap().page_locations(0, n).unwrap();
         assert_eq!(pages.len(), 10);
         assert_eq!(pages[4].first_row_index, 16);
-        let column_index = &footer.column_index().unwrap()[0][n];
+        let column_index = footer.page_index().unwrap().column_index(0, n).unwrap();
         assert!(column_index.is_null_page(4), "the fifth page is all null");
 
         // Pages 0..7 hold n < 28 and are ruled out, but for the all-null one.

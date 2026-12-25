@@ -27,7 +27,7 @@ use crate::expr::filter::Filter;
 use crate::keygen::KeyGeneratorFilterTransformer;
 use crate::metadata::meta_field::MetaField;
 use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Timelike, Utc};
-use chrono_tz::Tz;
+use jiff::tz::TimeZone as Tz;
 use std::collections::HashMap;
 
 /// Configuration for TimestampBasedKeyGenerator.
@@ -210,7 +210,7 @@ impl TimestampBasedKeyGenerator {
 
         let input_timezone = match input_tz_str {
             Some(tz_str) if !tz_str.trim().is_empty() => {
-                Some(tz_str.parse::<Tz>().map_err(|_| {
+                Some(Tz::get(&tz_str).map_err(|_| {
                     CoreError::Config(ConfigError::InvalidValue(format!(
                         "Invalid input timezone: {tz_str}"
                     )))
@@ -224,7 +224,7 @@ impl TimestampBasedKeyGenerator {
             .or_else(|| Self::resolve_option_with_alt(&options, "output.timezone"))
             .unwrap_or_else(|| "UTC".to_string());
 
-        let output_timezone: Tz = output_tz_str.parse().map_err(|_| {
+        let output_timezone = Tz::get(&output_tz_str).map_err(|_| {
             CoreError::Config(ConfigError::InvalidValue(format!(
                 "Invalid output timezone: {output_tz_str}"
             )))
@@ -354,15 +354,25 @@ impl TimestampBasedKeyGenerator {
 
                 if let Some(input_tz) = &self.input_timezone {
                     // Apply input timezone: interpret naive datetime as being in input_tz
-                    Ok(input_tz
-                        .from_local_datetime(&naive_dt)
-                        .single()
-                        .ok_or_else(|| {
-                            CoreError::TimestampParsingError(format!(
-                                "Ambiguous or invalid datetime '{value}' in timezone '{input_tz}'"
-                            ))
-                        })?
-                        .with_timezone(&Utc))
+                    // interpret naive datetime; a gap or a fold is refused
+                    let invalid = || {
+                        CoreError::TimestampParsingError(format!(
+                            "Ambiguous or invalid datetime '{value}' in timezone '{}'",
+                            input_tz.iana_name().unwrap_or("unknown")
+                        ))
+                    };
+                    // A civil time is its own UTC instant read at offset zero.
+                    let civil = jiff::Timestamp::from_millisecond(
+                        Utc.from_utc_datetime(&naive_dt).timestamp_millis(),
+                    )
+                    .map_err(|_| invalid())?
+                    .to_zoned(Tz::UTC)
+                    .datetime();
+                    let instant = input_tz
+                        .to_ambiguous_timestamp(civil)
+                        .unambiguous()
+                        .map_err(|_| invalid())?;
+                    DateTime::from_timestamp_millis(instant.as_millisecond()).ok_or_else(invalid)
                 } else {
                     // No input timezone configured: assume UTC
                     Ok(Utc.from_utc_datetime(&naive_dt))
@@ -406,7 +416,10 @@ impl TimestampBasedKeyGenerator {
     /// So field `ts` with format `yyyy/MM/dd` yields `ts=2024/03/01` — one hive prefix and
     /// three directory levels — and format `yyyy-MM-dd` yields `ts=2024-03-01`.
     fn format_partition_path(&self, dt: &DateTime<Utc>) -> String {
-        let local_dt = dt.with_timezone(&self.output_timezone);
+        // The output format has second precision, so the offset at the instant is all it needs.
+        let offset = jiff::Timestamp::from_second(dt.timestamp())
+            .map_or(0, |ts| self.output_timezone.to_offset(ts).seconds());
+        let local_dt = dt.naive_utc() + chrono::TimeDelta::seconds(i64::from(offset));
         let value = Self::format_segment_value(&self.output_dateformat, &local_dt);
 
         if self.is_hive_style {
@@ -961,7 +974,7 @@ mod tests {
             ("hoodie.datasource.write.hive_style_partitioning", "true"),
         ]);
         let keygen = TimestampBasedKeyGenerator::from_configs(&configs).unwrap();
-        assert_eq!(keygen.output_timezone, chrono_tz::Asia::Tokyo);
+        assert_eq!(keygen.output_timezone, Tz::get("Asia/Tokyo").unwrap());
 
         // 2024-01-25 20:00:00 UTC = 2024-01-26 05:00:00 JST
         let dt = keygen.parse_timestamp("1706212800").unwrap();
@@ -980,7 +993,7 @@ mod tests {
             ("hoodie.datasource.write.hive_style_partitioning", "true"),
         ]);
         let keygen = TimestampBasedKeyGenerator::from_configs(&configs).unwrap();
-        assert_eq!(keygen.output_timezone, chrono_tz::Asia::Tokyo);
+        assert_eq!(keygen.output_timezone, Tz::get("Asia/Tokyo").unwrap());
     }
 
     #[test]

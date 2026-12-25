@@ -21,7 +21,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use md5::{Digest, Md5};
-use xxhash_rust::xxh64::xxh64;
+use twox_hash::XxHash64;
 
 /// Java `HashID.HASH_SEED`. It is the `int` `0xdabadaba`, which Java
 /// sign-extends when passing it to `XXHash64.hash(..., long seed)`.
@@ -38,7 +38,7 @@ pub fn partition_identifier(partition_path: &str) -> &str {
 
 /// XXHash64 (seed `HASH_SEED`) as big-endian bytes, Java `HashID` BITS_64.
 pub fn xxhash64_bytes(message: &str) -> [u8; 8] {
-    xxh64(message.as_bytes(), HASH_SEED).to_be_bytes()
+    XxHash64::oneshot(HASH_SEED, message.as_bytes()).to_be_bytes()
 }
 
 /// MD5 digest — Java `HashID` BITS_128.

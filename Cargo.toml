@@ -16,13 +16,9 @@
 # under the License.
 
 [workspace]
-members = [
-    "crates/*",
-    "cpp",
-    "python",
-    "benchmark/tpch",
-    "benchmark/filegroup",
-]
+# KrishivAI fork: only what Krishiv links. The other crates need DataFusion or Lance.
+members = ["crates/core", "crates/test"]
+exclude = ["crates/datafusion", "crates/ffi", "crates/hudi", "cpp", "python", "benchmark"]
 resolver = "3"
 
 [workspace.package]
@@ -38,31 +34,25 @@ repository = "https://github.com/apache/hudi-rs"
 
 [workspace.dependencies]
 # arrow
-arrow = { version = "59.2.0" }
-arrow-arith = { version = "59.2.0" }
-arrow-array = { version = "59.2.0" }
-arrow-buffer = { version = "59.2.0" }
-arrow-cast = { version = "59.2.0" }
-arrow-ipc = { version = "59.2.0" }
-arrow-json = { version = "59.2.0" }
-arrow-ord = { version = "59.2.0" }
-arrow-row = { version = "59.2.0" }
-arrow-schema = { version = "59.2.0", features = ["serde"] }
-arrow-select = { version = "59.2.0" }
-object_store = { version = "0.13.2", features = ["aws", "azure", "gcp"] }
-parquet = { version = "59.2.0", features = ["async", "object_store", "variant_experimental"] }
+arrow = { version = "60" }
+arrow-arith = { version = "60" }
+arrow-array = { version = "60" }
+arrow-buffer = { version = "60" }
+arrow-cast = { version = "60" }
+arrow-ipc = { version = "60" }
+arrow-json = { version = "60" }
+arrow-ord = { version = "60" }
+arrow-row = { version = "60" }
+arrow-schema = { version = "60", features = ["serde"] }
+arrow-select = { version = "60" }
+object_store = { version = "0.14.2", default-features = false, features = ["fs"] }
+parquet = { version = "60", features = ["async", "variant_experimental"] }
 
 # avro
-arrow-avro = { version = "59.2.0" }
+arrow-avro = { version = "60" }
 apache-avro = { version = "0.21", features = ["derive"] }
 apache-avro-derive = { version = "0.21" }
 
-# datafusion
-datafusion = { version = "55.2" }
-datafusion-expr = { version = "55.2" }
-datafusion-common = { version = "55.2" }
-datafusion-physical-expr = { version = "55.2" }
-datafusion-ffi = { version = "55.2" }
 
 # serde
 percent-encoding = { version = "2" }
@@ -73,7 +63,7 @@ serde_json = { version = "1" }
 thiserror = { version = "2" }
 bytes = { version = "1" }
 chrono = { version = "0.4" }
-chrono-tz = { version = "0.10" }
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
 lazy_static = { version = "1" }
 log = { version = "0.4" }
 log-once = { version = "0.4" }
@@ -85,7 +75,7 @@ strum_macros = { version = "0.28" }
 url = { version = "2" }
 uuid = { version = "1" }
 md-5 = { version = "0.10" }
-xxhash-rust = { version = "0.8", features = ["xxh64"] }
+twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash64"] }
 
 # runtime / async
 async-recursion = { version = "1" }

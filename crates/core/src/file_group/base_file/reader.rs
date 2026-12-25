@@ -374,9 +374,11 @@ pub fn create_base_file_reader(
         BaseFileFormatValue::HFile => Ok(Arc::new(super::hfile::HFileBaseFileReader::new(
             storage.clone(),
         ))),
-        BaseFileFormatValue::Lance => Ok(Arc::new(super::lance::LanceBaseFileReader::new(
-            storage.clone(),
-        ))),
+        // KrishivAI fork: built without Lance.
+        BaseFileFormatValue::Lance => Err(crate::storage::error::StorageError::UnsupportedBaseFileFormat(
+            "lance".to_string(),
+        )
+        .into()),
     }
 }
 
@@ -411,6 +413,6 @@ mod tests {
     fn test_create_base_file_reader_lance() {
         let storage = test_storage();
         let result = create_base_file_reader(&storage, &BaseFileFormatValue::Lance);
-        assert!(result.is_ok());
+        assert!(result.is_err());
     }
 }
