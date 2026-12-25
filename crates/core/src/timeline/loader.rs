@@ -249,8 +249,7 @@ impl TimelineLoader {
         &self.storage
     }
 
-    /// Check if this is a Layout Two Active loader (for testing/assertions)
-    #[cfg(test)]
+    /// Whether this loads the active timeline of layout two.
     pub(crate) fn is_layout_two_active(&self) -> bool {
         matches!(self.layout, TimelineLayout::V2Active)
     }

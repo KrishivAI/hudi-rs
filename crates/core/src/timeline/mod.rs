@@ -92,6 +92,8 @@ pub struct Timeline {
     /// `BaseHoodieLogRecordReader` builds from `getCommitsTimeline()`, and a
     /// pending compaction is not on that timeline.
     pub(crate) pending_compactions: HashSet<String>,
+    /// The instants of [`Self::pending_instants`], oldest first, one state file each.
+    pending_commits: Vec<Instant>,
     /// The listing [`Self::completed_commits`] came from, as the metadata
     /// table's valid-instant set needs it: pending instants of every action,
     /// completed rollbacks and restores, and the latest instant time listed.
@@ -182,6 +184,7 @@ impl Timeline {
             pending_instants: HashSet::new(),
             listed: Arc::default(),
             pending_compactions: HashSet::new(),
+            pending_commits: Vec::new(),
         }
     }
 
@@ -273,11 +276,15 @@ impl Timeline {
             .iter()
             .map(|instant| instant.timestamp.clone())
             .collect();
-        self.pending_instants = pending
+        let mut pending: Vec<Instant> = pending
             .into_iter()
-            .map(|instant| instant.timestamp)
-            .filter(|timestamp| !completed_times.contains(timestamp))
+            .filter(|instant| !completed_times.contains(&instant.timestamp))
             .collect();
+        // The requested file holds the plan of a replace commit.
+        pending.sort_by_key(|i| (i.timestamp.clone(), i.state != State::Requested));
+        pending.dedup_by(|b, a| a.timestamp == b.timestamp);
+        self.pending_instants = pending.iter().map(|i| i.timestamp.clone()).collect();
+        self.pending_commits = pending;
         // A completed compaction is listed as a `commit` and also keeps its
         // `compaction` requested and inflight files.
         self.pending_compactions = compactions
@@ -588,6 +595,33 @@ impl Timeline {
         .with_pending_compactions(self.pending_compactions.clone()))
     }
 
+    /// The request time of the first write that has not completed, clustering
+    /// aside, as Java's `TimelineUtils.validateTimestampAsOf` and
+    /// `handleHollowCommitIfNeeded` look for it. Java refuses to time travel to
+    /// it or past it.
+    pub async fn first_incomplete_commit(&self) -> Result<Option<&str>> {
+        for instant in &self.pending_commits {
+            // Layout v1 plans a clustering as a replace commit; the plan names the
+            // operation. The schema in the file does not have the word in capitals.
+            let clusters = instant.action == Action::ReplaceCommit
+                && instant.state == State::Requested
+                && self
+                    .load_instant_bytes(instant)
+                    .await?
+                    .windows(b"CLUSTER".len())
+                    .any(|w| w == b"CLUSTER");
+            if !clusters {
+                return Ok(Some(&instant.timestamp));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether completed instants record when they completed (timeline layout v2).
+    pub fn has_completion_times(&self) -> bool {
+        self.active_loader.is_layout_two_active()
+    }
+
     /// Refuse a time-travel timestamp the latest completed clean may have
     /// deleted data for, as Java's `TimelineUtils.validateTimestampAsOf` does.
     ///
@@ -768,6 +802,7 @@ impl Timeline {
             earliest_active_instant: self.earliest_active_instant.clone(),
             pending_instants: self.pending_instants.clone(),
             pending_compactions: self.pending_compactions.clone(),
+            pending_commits: self.pending_commits.clone(),
             listed: self.listed.clone(),
         })
     }
