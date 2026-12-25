@@ -54,6 +54,7 @@ mod harness_tests;
 pub(crate) mod input_split;
 pub(crate) mod iterator_mode;
 pub(crate) mod log_record_reader;
+pub mod log_rows;
 #[cfg(test)]
 mod memory_limit_tests;
 #[cfg(test)]

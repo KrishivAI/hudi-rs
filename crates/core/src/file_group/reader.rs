@@ -1122,6 +1122,71 @@ impl FileGroupReader {
         .await
     }
 
+    /// How this table's log records are merged.
+    ///
+    /// # Errors
+    /// [`CoreError::Unsupported`] for a merge class this crate does not know.
+    pub fn log_merge(&self) -> Result<crate::file_group::log_rows::LogMerge> {
+        crate::file_group::reader_v2::adapter::log_merge(self.hudi_configs.clone())
+    }
+
+    /// The log records of `file_slice`, block by block, for a caller that merges them with the base file
+    /// itself.
+    ///
+    /// `schema` is what each block's records are projected to: columns of the table, all nullable, since a
+    /// record that deletes a row may lack them. `ordering_type` is the type the ordering values are returned
+    /// in ([`ordering_type`](crate::file_group::log_rows::ordering_type) of the ordering column), `None` for a
+    /// table without one.
+    ///
+    /// # Errors
+    /// A log file that cannot be read, or a metadata table.
+    pub async fn log_rows(
+        &self,
+        file_slice: &FileSlice,
+        schema: arrow_schema::SchemaRef,
+        ordering_type: Option<arrow_schema::DataType>,
+    ) -> Result<crate::file_group::log_rows::LogRows> {
+        let base_file_path = file_slice.base_file_relative_path()?.unwrap_or_default();
+        let log_file_paths = file_slice
+            .log_files
+            .iter()
+            .map(|log_file| file_slice.log_file_relative_path(log_file))
+            .collect::<Result<Vec<String>>>()?;
+        let data_schema = self.resolved_data_schema(&base_file_path).await?;
+        if let Some(reason) = crate::file_group::reader_v2::adapter::refuse_reason(
+            self.is_metadata_table(),
+            Some(&data_schema),
+        ) {
+            return Err(reason);
+        }
+        // The merge's own columns (key, ordering value, delete marker) are added to these.
+        let fields: Vec<_> = data_schema
+            .fields()
+            .iter()
+            .filter(|f| schema.column_with_name(f.name()).is_some())
+            .cloned()
+            .collect();
+        let requested = Arc::new(arrow_schema::Schema::new_with_metadata(
+            fields,
+            data_schema.metadata().clone(),
+        ));
+        crate::file_group::reader_v2::adapter::build_reader(
+            self.hudi_configs.clone(),
+            self.storage.clone(),
+            &base_file_path,
+            None,
+            log_file_paths,
+            file_slice.partition_path.clone(),
+            None,
+            Some(data_schema),
+            Some(requested),
+            self.completion_gate_inputs.clone(),
+            None,
+        )?
+        .log_rows(schema, ordering_type)
+        .await
+    }
+
     /// Reads a file slice from paths as a stream of record batches.
     ///
     /// This is the streaming version of [FileGroupReader::read_file_slice_from_paths].
@@ -1958,7 +2023,7 @@ mod tests {
             .iter()
             .position(|c| c.column_descr().name() == "id")
             .unwrap();
-        let pages = footer.offset_index().unwrap()[0][id_column].page_locations();
+        let pages = footer.page_index().unwrap().page_locations(0, id_column).unwrap();
         assert!(
             pages.len() > 2,
             "expected several pages, got {}",
@@ -4160,6 +4225,7 @@ mod file_group_reader_version_tests {
     /// still pass. Asserting `None` here with the fixture's configuration loaded
     /// is what pins that this fixture reaches version 2 at all.
     #[tokio::test]
+    #[ignore = "fork: no Lance reader"]
     async fn test_version_two_admits_the_lance_fixtures_own_base_file() -> Result<()> {
         use std::fs::canonicalize;
         use url::Url;

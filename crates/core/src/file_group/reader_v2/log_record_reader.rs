@@ -509,6 +509,30 @@ impl BaseHoodieLogRecordReader {
     ///   Java's `HoodieMergedLogRecordReader.scan(true)` uses this to collect block
     ///   metadata without actually merging records.
     pub async fn scan_internal(&mut self, skip_processing_blocks: bool) -> Result<()> {
+        let mut ordered = self.admitted_blocks().await?;
+        // Pass 3: Process the blocks, oldest first.
+        // Mirrors Java: if (!currentInstantLogBlocks.isEmpty() && !skipProcessingBlocks) { ... }
+        if !ordered.is_empty() && !skip_processing_blocks {
+            log::debug!("Merging the final data blocks");
+            let hudi_configs =
+                crate::config::HudiConfigs::new(self.reader_context.table_config.clone());
+            profile_once!(
+                self.merge_insert_us,
+                self.fetch_and_merge_windows(&hudi_configs, &mut ordered)
+                    .await
+            )?;
+        }
+
+        // Done
+        self.progress = 1.0;
+        self.total_log_records = self.record_buffer.get_total_log_records();
+
+        Ok(())
+    }
+
+    /// Passes 1 and 2: the blocks a merge reads, oldest first, their content not read yet (but for what the
+    /// header walk had in hand).
+    pub(crate) async fn admitted_blocks(&mut self) -> Result<Vec<LogBlock>> {
         // Reset state (mirrors Java: currentInstantLogBlocks = new ArrayDeque<>(), progress = 0.0f, ...)
         self.valid_block_instants.clear();
         self.progress = 0.0;
@@ -623,32 +647,16 @@ impl BaseHoodieLogRecordReader {
             self.valid_block_instants.len()
         );
 
-        // Pass 3: Process queued blocks (oldest → newest via pop_back).
-        // Mirrors Java: if (!currentInstantLogBlocks.isEmpty() && !skipProcessingBlocks) { ... }
-        if !pass2.current_instant_log_blocks.is_empty() && !skip_processing_blocks {
-            log::debug!("Merging the final data blocks");
-            // Oldest first, matching the pop_back the deque was built for. Taking
-            // the order up front is what lets the content be fetched a window at a
-            // time: the fetch happens in async code and the merge under it is
-            // synchronous, because the record buffer's `process_data_block` is a
-            // sync trait method and cannot await.
-            let mut ordered: Vec<LogBlock> =
-                Vec::with_capacity(pass2.current_instant_log_blocks.len());
-            while let Some(block) = pass2.current_instant_log_blocks.pop_back() {
-                ordered.push(block);
-            }
-            profile_once!(
-                self.merge_insert_us,
-                self.fetch_and_merge_windows(&hudi_configs, &mut ordered)
-                    .await
-            )?;
+        // Oldest first, matching the pop_back the deque was built for. Taking
+        // the order up front is what lets the content be fetched a window at a
+        // time: the fetch happens in async code and the merge under it is
+        // synchronous, because the record buffer's `process_data_block` is a
+        // sync trait method and cannot await.
+        let mut ordered: Vec<LogBlock> = Vec::with_capacity(pass2.current_instant_log_blocks.len());
+        while let Some(block) = pass2.current_instant_log_blocks.pop_back() {
+            ordered.push(block);
         }
-
-        // Done
-        self.progress = 1.0;
-        self.total_log_records = self.record_buffer.get_total_log_records();
-
-        Ok(())
+        Ok(ordered)
     }
 
     /// Mirrors Java's `shouldLookupRecords()`.
@@ -806,7 +814,7 @@ impl BaseHoodieLogRecordReader {
     /// Blocks that carry no content, or nothing deferred, are left out: they
     /// have nothing to fetch. They are still merged in order — see
     /// [`Self::fetch_and_merge_windows`], which walks the gaps between windows.
-    fn plan_content_windows(blocks: &[LogBlock], budget: u64) -> Vec<Vec<usize>> {
+    pub(crate) fn plan_content_windows(blocks: &[LogBlock], budget: u64) -> Vec<Vec<usize>> {
         use crate::file_group::log_file::log_block::DeferredContent;
 
         let mut windows: Vec<Vec<usize>> = Vec::new();
@@ -874,7 +882,7 @@ impl BaseHoodieLogRecordReader {
     /// adjacent blocks costs one round trip instead of one each; reading them one
     /// at a time is the same bytes and many more round trips, which is what
     /// dominates on object storage.
-    async fn fetch_window(
+    pub(crate) async fn fetch_window(
         blocks: &mut [LogBlock],
         batch: &[usize],
         out: &mut HashMap<usize, bytes::Bytes>,
@@ -935,7 +943,7 @@ impl BaseHoodieLogRecordReader {
     /// to read it from. That is refused rather than passed on as a silently
     /// empty block. Answering it here, instead of having the block fetch its own
     /// bytes, is what keeps Pass 3 free of I/O and therefore synchronous.
-    fn queued_block_content(
+    pub(crate) fn queued_block_content(
         block: &mut LogBlock,
         fetched: Option<bytes::Bytes>,
     ) -> Result<Option<bytes::Bytes>> {
@@ -966,7 +974,7 @@ impl BaseHoodieLogRecordReader {
     /// is identical to one that was read eagerly. Built once per scan rather than
     /// per window: it carries the row filter and reader schema, neither of which
     /// varies by block.
-    fn block_decoder(&self) -> crate::file_group::log_file::content::Decoder {
+    pub(crate) fn block_decoder(&self) -> crate::file_group::log_file::content::Decoder {
         crate::file_group::log_file::content::Decoder::new(Arc::new(
             crate::config::HudiConfigs::new(self.reader_context.table_config.clone()),
         ))

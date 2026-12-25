@@ -1126,21 +1126,6 @@ impl Table {
         self.storage_options.as_ref().clone()
     }
 
-    /// Registers the table's object stores with a DataFusion runtime, so DataFusion can read the
-    /// table's files.
-    #[cfg(feature = "datafusion")]
-    pub fn register_storage(
-        &self,
-        runtime_env: Arc<datafusion::execution::runtime_env::RuntimeEnv>,
-    ) {
-        self.timeline
-            .storage
-            .register_object_store(runtime_env.clone());
-        self.file_system_view
-            .storage
-            .register_object_store(runtime_env.clone());
-    }
-
     /// The table's base path as a URL.
     ///
     /// # Panics
@@ -1822,6 +1807,25 @@ impl Table {
             None => HashMap::new(),
         };
         let reader = self.build_file_group_reader(hudi_opts, extra_storage_overrides)?;
+        self.finish_reader(reader).await
+    }
+
+    /// [`Self::create_file_group_reader_with_options`] with the reader's own I/O through `store`, which
+    /// takes the paths [`TableBuilder::with_object_store`](builder::TableBuilder::with_object_store)
+    /// describes: a table opened once can be read by several queries, each through its own store.
+    pub async fn create_file_group_reader_on(
+        &self,
+        store: std::sync::Arc<dyn object_store::ObjectStore>,
+        options: &ReadOptions,
+    ) -> Result<FileGroupReader> {
+        let storage =
+            Storage::new_with_object_store(self.base_url(), store, self.hudi_configs.clone());
+        let reader = FileGroupReader::new_with_overrides(
+            Some(&storage),
+            self.hudi_configs.clone(),
+            self.prepare_reader_options(options)?.hudi_options,
+            (*self.storage_options).clone(),
+        )?;
         self.finish_reader(reader).await
     }
 
@@ -3228,18 +3232,6 @@ mod tests {
             SampleTable::V6SimplekeygenNonhivestyleOverwritetable.url_to_mor_parquet();
         let mor_table = Table::new(mor_base_url.path()).await.unwrap();
         assert!(mor_table.is_mor());
-    }
-
-    #[cfg(feature = "datafusion")]
-    #[tokio::test]
-    async fn test_hudi_table_register_storage() {
-        use datafusion::execution::runtime_env::RuntimeEnv;
-        use std::sync::Arc;
-
-        let base_url = SampleTable::V6Nonpartitioned.url_to_cow();
-        let hudi_table = Table::new(base_url.path()).await.unwrap();
-        let runtime_env = Arc::new(RuntimeEnv::default());
-        hudi_table.register_storage(runtime_env);
     }
 
     #[tokio::test]

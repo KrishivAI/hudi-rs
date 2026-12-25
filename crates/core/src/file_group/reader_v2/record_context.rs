@@ -71,7 +71,7 @@ const HOODIE_OPERATION_UPDATE_BEFORE: &str = "-U";
 /// Resolve delete columns once per decoded log batch. The reader schema
 /// controls which built-in markers apply, but the arrays come from the batch
 /// because a projected Avro log block keeps its writer's field order.
-struct DeleteMarkers<'a> {
+pub(super) struct DeleteMarkers<'a> {
     built_in: Option<&'a BooleanArray>,
     operation: Option<&'a StringArray>,
     custom: Option<CustomDeleteMarker<'a>>,
@@ -113,7 +113,7 @@ impl<'a> CustomDeleteMarker<'a> {
 }
 
 impl<'a> DeleteMarkers<'a> {
-    fn new(batch: &'a RecordBatch, context: Option<&'a DeleteContext>) -> Self {
+    pub(super) fn new(batch: &'a RecordBatch, context: Option<&'a DeleteContext>) -> Self {
         let built_in = built_in_delete_column(batch, context);
         let operation = match context {
             Some(ctx) => ctx.hoodie_operation_pos.and_then(|pos| {
@@ -143,7 +143,7 @@ impl<'a> DeleteMarkers<'a> {
         }
     }
 
-    fn is_delete(&self, row: usize) -> bool {
+    pub(super) fn is_delete(&self, row: usize) -> bool {
         self.built_in
             .is_some_and(|array| array.is_valid(row) && array.value(row))
             || self.operation.is_some_and(|array| {

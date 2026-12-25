@@ -349,16 +349,8 @@ impl Builder {
         self.completion_gate_inputs = inputs;
         self
     }
-
-    /// Build and optionally perform scan.
-    ///
-    /// Mirrors Java's `build()` which calls the constructor, and the
-    /// constructor calls `performScan()` when `forceFullScan=true`.
-    ///
-    /// If `instant_range` was not explicitly set, it is derived from
-    /// `reader_context.instant_range` (matching Java's pattern where
-    /// the caller passes `readerContext.getInstantRange()` to the builder).
-    pub async fn build(self) -> Result<HoodieMergedLogRecordReader> {
+    /// The scan, not started.
+    pub(crate) fn build_base(self) -> Result<BaseHoodieLogRecordReader> {
         let reader_context = self
             .reader_context
             .ok_or_else(|| CoreError::ReadFileSliceError("reader_context required".into()))?;
@@ -376,7 +368,7 @@ impl Builder {
             reader_context.instant_range.clone()
         };
 
-        let base = BaseHoodieLogRecordReader {
+        Ok(BaseHoodieLogRecordReader {
             reader_context,
             storage,
             log_file_paths: self.log_file_paths,
@@ -400,16 +392,28 @@ impl Builder {
             log_block_fetch_us: 0,
             log_block_decode_us: 0,
             merge_upsert_us: 0,
-        };
+        })
+    }
 
+
+    /// Build and optionally perform scan.
+    ///
+    /// Mirrors Java's `build()` which calls the constructor, and the
+    /// constructor calls `performScan()` when `forceFullScan=true`.
+    ///
+    /// If `instant_range` was not explicitly set, it is derived from
+    /// `reader_context.instant_range` (matching Java's pattern where
+    /// the caller passes `readerContext.getInstantRange()` to the builder).
+    pub async fn build(self) -> Result<HoodieMergedLogRecordReader> {
+        let force_full_scan = self.force_full_scan;
         let mut reader = HoodieMergedLogRecordReader {
-            base,
+            base: self.build_base()?,
             num_merged_records_in_log: 0,
             total_time_taken_to_read_and_merge_blocks_us: 0,
         };
 
         // Mirrors Java constructor: if (forceFullScan) { performScan(); }
-        if self.force_full_scan {
+        if force_full_scan {
             reader.perform_scan().await?;
         }
 

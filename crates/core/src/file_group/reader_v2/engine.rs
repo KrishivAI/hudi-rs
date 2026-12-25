@@ -509,6 +509,39 @@ impl HoodieFileGroupReader {
         })
     }
 
+    /// The slice's log records, block by block, instead of its merged rows. See
+    /// [`LogRows`](super::log_rows::LogRows).
+    pub(crate) async fn log_rows(
+        self,
+        schema: SchemaRef,
+        ordering_type: Option<arrow_schema::DataType>,
+    ) -> Result<super::log_rows::LogRows> {
+        let context = self.reader_context;
+        // The scan needs a buffer to be built; none of its blocks reach it, so its merge mode says nothing.
+        let buffer = super::buffer::key_based::KeyBasedFileGroupRecordBuffer::new(
+            context.clone(),
+            "COMMIT_TIME_ORDERING".to_string(),
+            false,
+        )?;
+        let mut builder =
+            super::merged_log_record_reader::HoodieMergedLogRecordReader::new_builder()
+                .with_storage(self.storage)
+                .with_log_files(self.input_split.log_file_paths.clone())
+                .with_record_buffer(Box::new(buffer))
+                .with_allow_inflight_instants(self.reader_parameters.allow_inflight_instants)
+                .with_completion_gate_inputs(context.completion_gate_inputs.clone());
+        if !context.latest_commit_time.is_empty() {
+            builder = builder.with_latest_instant_time(context.latest_commit_time.clone());
+        }
+        super::log_rows::LogRows::open(
+            builder.with_reader_context(context).build_base()?,
+            schema,
+            ordering_type,
+            self.input_split.base_file_commit_time.as_deref(),
+        )
+        .await
+    }
+
     /// Java-parity surface reached only by tests, including the harness, which drives
     /// the engine the way an FFI caller would; `FileGroupReader` goes through `adapter`.
     /// Create a builder for configuring the reader.

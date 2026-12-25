@@ -125,7 +125,7 @@ pub(crate) async fn read_file_slice_stream(
 /// Assemble the reader both entry points use, so the eager and streaming reads
 /// cannot resolve their context, split or parameters differently.
 #[allow(clippy::too_many_arguments)]
-fn build_reader(
+pub(crate) fn build_reader(
     hudi_configs: Arc<HudiConfigs>,
     storage: Arc<Storage>,
     base_file_path: &str,
@@ -193,6 +193,14 @@ fn build_reader(
         data_schema,
         requested_schema,
     )
+}
+
+/// How the log records of a table with `hudi_configs` are merged.
+pub(crate) fn log_merge(hudi_configs: Arc<HudiConfigs>) -> Result<super::log_rows::LogMerge> {
+    let hudi_configs = with_unbounded_end_timestamp(hudi_configs);
+    let mut context = resolve_reader_context(&hudi_configs, true, None)?;
+    context.rebuild_record_context(String::new());
+    Ok(super::log_rows::LogMerge::of(&context))
 }
 
 /// The instant a base file was written at, taken from its name

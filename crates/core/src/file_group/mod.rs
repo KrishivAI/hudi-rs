@@ -31,6 +31,7 @@ pub(crate) mod pushdown;
 pub mod reader;
 pub(crate) mod reader_v2;
 pub mod record_batches;
+pub use reader_v2::log_rows;
 
 use crate::Result;
 use crate::error::CoreError;
