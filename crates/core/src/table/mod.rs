@@ -1116,6 +1116,24 @@ impl Table {
         self.end_write(result)
     }
 
+    /// The keys an upsert of the rows of `batch` would store them under, in row order.
+    ///
+    /// # Errors
+    /// Fails when the table has no record key fields, whose keys only an append makes, and for
+    /// rows an upsert would refuse.
+    pub fn keys_of(&self, batch: &RecordBatch) -> Result<Vec<crate::index::HoodieKey>> {
+        crate::write::keygen::hoodie_keys_for_batch(&self.hudi_configs, batch, None)
+    }
+
+    /// The rows an upsert of `batches` into an empty table would keep: one per record key. An
+    /// overwrite writes its rows as they are, so a caller that wants them combined does that first.
+    ///
+    /// # Errors
+    /// As [`Self::keys_of`], and for batches of different schemas.
+    pub fn combined(&self, batches: &[RecordBatch]) -> Result<RecordBatch> {
+        crate::write::combined(self, batches)
+    }
+
     /// A copy of the resolved Hudi configs as key-value pairs.
     pub fn hudi_options(&self) -> HashMap<String, String> {
         self.hudi_configs.as_options()

@@ -83,6 +83,9 @@ pub struct UpsertOptions {
     /// Shredding target types for top-level Variant columns in newly written
     /// base files and Parquet log blocks. Unlisted columns use unshredded storage.
     pub variant_shredding: std::collections::BTreeMap<String, arrow_schema::DataType>,
+    /// Keys deleted by the same commit, as [`Table::delete_keys`] deletes them. None of them may
+    /// be a key of the upserted rows.
+    pub deletes: Vec<HoodieKey>,
 }
 
 /// How a COW rewrite commits: same file-group slice vs replacecommit overwrite.
@@ -220,6 +223,61 @@ async fn request_deltacommit(table: &Table, operation: &str) -> Result<String> {
     Ok(instant)
 }
 
+/// The partition, file group and record key of every stored row that `deletes` names.
+async fn stored_deletes(
+    table: &Table,
+    deletes: &[HoodieKey],
+) -> Result<Vec<(String, String, String)>> {
+    if deletes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let index = crate::index::for_table_checked(table).await;
+    let copies = index.stored_copies(table, deletes).await?;
+    let mut stored: Vec<_> = copies
+        .into_iter()
+        .flat_map(|(key, locations)| {
+            locations.into_iter().map(move |location| {
+                (
+                    location.partition_path,
+                    location.file_id,
+                    key.record_key.clone(),
+                )
+            })
+        })
+        .collect();
+    stored.sort();
+    stored.dedup();
+    Ok(stored)
+}
+
+/// The rows of `batches` an upsert would write, one per record key.
+pub(crate) fn combined(table: &Table, batches: &[RecordBatch]) -> Result<RecordBatch> {
+    ensure_configured_record_key(table)?;
+    let input = concat(&crate::write::normalize_for_write(table, batches)?)?;
+    let keys = hoodie_keys_for_batch(&table.hudi_configs, &input, None)?;
+    let ordering_fields = upsert_ordering_fields(&table.hudi_configs, None)?;
+    deduplicate_input(&input, &keys, &ordering_fields)
+}
+
+/// Fails when a row of an upsert has a key that the same commit deletes: which of the two wins
+/// would depend on the table type.
+fn ensure_no_deleted_key(rows: &[HoodieKey], deletes: &[HoodieKey]) -> Result<()> {
+    if deletes.is_empty() {
+        return Ok(());
+    }
+    let deleted: HashSet<&str> = deletes.iter().map(|key| key.record_key.as_str()).collect();
+    match rows
+        .iter()
+        .find(|key| deleted.contains(key.record_key.as_str()))
+    {
+        Some(key) => Err(CoreError::Write(format!(
+            "record key '{}' is both upserted and deleted",
+            key.record_key
+        ))),
+        None => Ok(()),
+    }
+}
+
 pub async fn upsert_batches(
     table: &mut Table,
     batches: &[RecordBatch],
@@ -276,6 +334,7 @@ pub async fn upsert_batches(
     // Derived before the instant is fenced, so input the key generator
     // refuses leaves no timeline trace.
     let input_keys = hoodie_keys_for_batch(&table.hudi_configs, &input, None)?;
+    ensure_no_deleted_key(&input_keys, &options.deletes)?;
     let (instant, fencing) = begin_rewrite_instant(table, "UPSERT", RewriteKind::Commit).await?;
     let incoming = prepare_batch_for_write_with_keys(
         &table.hudi_configs,
@@ -423,6 +482,15 @@ pub async fn upsert_batches(
     };
     let route_keys = resolved_keys.as_deref().unwrap_or(&incoming_hoodie_keys);
     let mut moved_deletes = Vec::new();
+    for (partition_path, file_id, record_key) in stored_deletes(table, &options.deletes).await? {
+        if slice_by_file_id.contains_key(&file_id) {
+            evictions_by_group
+                .entry(file_id)
+                .or_default()
+                .insert(record_key.clone());
+            moved_deletes.push((record_key, partition_path));
+        }
+    }
     for (index, (hoodie_key, route_key)) in incoming_hoodie_keys.iter().zip(route_keys).enumerate()
     {
         // A location whose file group has no live slice is a stale index

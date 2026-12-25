@@ -3975,6 +3975,93 @@ async fn test_upsert_hoodie_is_deleted_removes_row_and_index_entry() {
     }
 }
 
+/// `UpsertOptions::deletes` removes rows in the same commit as the upsert, whatever their ordering
+/// value, only in the key's own partition when it names one, and with the record index on or off.
+#[tokio::test]
+async fn test_upsert_with_deletes_is_one_commit() {
+    for table_type in [TableTypeValue::CopyOnWrite, TableTypeValue::MergeOnRead] {
+        for record_index in [true, false] {
+            let case = format!("{table_type:?}, record index {record_index}");
+            let dir = tempdir().unwrap();
+            let mut table = Table::create(dir.path().to_str().unwrap())
+                .with_table_name("t")
+                .with_table_type(table_type.clone())
+                .with_record_key_fields(["id"])
+                .with_partition_fields(["city"])
+                .with_ordering_fields(["value"])
+                .with_record_index_enabled(record_index)
+                .create()
+                .await
+                .unwrap();
+            table
+                .append([flagged_batch(vec![
+                    ("a", "sf", 10, false),
+                    ("b", "sf", 99, false),
+                    ("c", "nyc", 10, false),
+                    ("d", "nyc", 10, false),
+                ])])
+                .await
+                .unwrap();
+            let key = |id: &str, city: &str| HoodieKey {
+                record_key: id.to_string(),
+                partition_path: format!("city={city}"),
+            };
+            let options = UpsertOptions {
+                deletes: vec![
+                    key("b", "sf"),
+                    key("c", "nyc"),
+                    key("d", "sf"),
+                    key("x", "sf"),
+                ],
+                ..Default::default()
+            };
+            let rows = [flagged_batch(vec![
+                ("a", "sf", 20, false),
+                ("e", "nyc", 1, false),
+            ])];
+            let before = table.get_timeline().completed_commits.len();
+            table.upsert_with(rows.clone(), options).await.unwrap();
+            assert_eq!(
+                table.get_timeline().completed_commits.len(),
+                before + 1,
+                "{case}"
+            );
+
+            let reopened = Table::new(dir.path().to_str().unwrap()).await.unwrap();
+            for table in [&table, &reopened] {
+                let batches = table.read(&ReadOptions::new()).await.unwrap();
+                assert_eq!(
+                    rows_by_id(&batches),
+                    vec![
+                        ("a".to_string(), 20),
+                        ("d".to_string(), 10),
+                        ("e".to_string(), 1)
+                    ],
+                    "{case}"
+                );
+            }
+
+            // A key the rows hold too is refused before anything is written.
+            let options = UpsertOptions {
+                deletes: vec![key("a", "sf")],
+                ..Default::default()
+            };
+            let error = table.upsert_with(rows, options).await.unwrap_err();
+            assert!(
+                error.to_string().contains("both upserted and deleted"),
+                "{error}"
+            );
+            // A deleted key can come back.
+            table
+                .upsert([flagged_batch(vec![("b", "sf", 1, false)])])
+                .await
+                .unwrap();
+            let batches = table.read(&ReadOptions::new()).await.unwrap();
+            assert_eq!(rows_by_id(&batches).len(), 4, "{case}");
+        }
+    }
+}
+
 /// An update that sets `_hoodie_is_deleted = true` deletes the matched rows
 /// on either table type, as Java's merge handle does.
 #[tokio::test]

@@ -89,6 +89,7 @@ pub struct TableCreateBuilder {
     hive_style_partitioning: bool,
     options: HashMap<String, String>,
     storage_options: HashMap<String, String>,
+    object_store: Option<Arc<dyn object_store::ObjectStore>>,
 }
 
 impl TableCreateBuilder {
@@ -115,7 +116,28 @@ impl TableCreateBuilder {
             hive_style_partitioning: true,
             options: HashMap::new(),
             storage_options: HashMap::new(),
+            object_store: None,
         }
+    }
+
+    /// Creates the table, and opens the returned handle, through `store`, as
+    /// [`TableBuilder::with_object_store`](crate::table::builder::TableBuilder::with_object_store)
+    /// opens one.
+    pub fn with_object_store(mut self, store: Arc<dyn object_store::ObjectStore>) -> Self {
+        self.object_store = Some(store);
+        self
+    }
+
+    /// Record the columns of the table, so that it has a schema before its first commit
+    /// (`hoodie.table.create.schema`). Hudi's own columns are left out.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a column that has no Avro type or no legal Avro name.
+    pub fn with_schema(self, schema: &arrow_schema::Schema) -> Result<Self> {
+        let schema = crate::write::append::strip_meta_fields_from_schema(schema);
+        let json = crate::write::append::arrow_schema_to_avro_json(&schema)?;
+        Ok(self.with_option(HudiTableConfig::CreateSchema.as_ref(), json))
     }
 
     /// Sets the table name, which is required and must be non-empty.
@@ -587,7 +609,15 @@ impl TableCreateBuilder {
         crate::write::archival::validated_keep_range(&configs)?;
         let mut storage_options = self.storage_options.clone();
         crate::table::builder::resolve_storage_env_vars(&mut storage_options);
-        let storage = Storage::new(Arc::new(storage_options), Arc::new(configs))?;
+        let (storage_options, configs) = (Arc::new(storage_options), Arc::new(configs));
+        let storage = match &self.object_store {
+            Some(store) => Storage::new_with_object_store(
+                Storage::base_url_of(&configs)?,
+                store.clone(),
+                configs,
+            ),
+            None => Storage::new(storage_options, configs)?,
+        };
 
         let properties_path = format!("{HUDI_METADATA_DIR}/hoodie.properties");
         if storage.exists(&properties_path).await? {
@@ -701,7 +731,16 @@ impl TableCreateBuilder {
                 value,
             );
         }
-        Table::new_with_options(&self.base_uri, options).await
+        match self.object_store {
+            Some(store) => {
+                crate::table::builder::TableBuilder::from_base_uri(&self.base_uri)
+                    .with_options(options)
+                    .with_object_store(store)
+                    .build()
+                    .await
+            }
+            None => Table::new_with_options(&self.base_uri, options).await,
+        }
     }
 }
 

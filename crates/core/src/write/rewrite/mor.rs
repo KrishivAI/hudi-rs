@@ -118,6 +118,7 @@ pub(super) async fn mor_upsert_batches(
     // Derived before the instant is fenced, so input the key generator
     // refuses leaves no timeline trace.
     let (incoming, tagged_keys) = deduplicate_and_key(table, &incoming, &ordering_fields)?;
+    ensure_no_deleted_key(&tagged_keys, &options.deletes)?;
     let (instant, fencing) = begin_deltacommit(table, "UPSERT").await?;
     let instant_time_millis = crate::write::metadata::instant_millis(&table.hudi_configs, &instant);
     let incoming_keys: Vec<String> = tagged_keys.iter().map(|k| k.record_key.clone()).collect();
@@ -220,6 +221,17 @@ pub(super) async fn mor_upsert_batches(
                 inserts += 1;
             }
         }
+    }
+    for (partition_path, file_id, record_key) in stored_deletes(table, &options.deletes).await? {
+        let doomed = HoodieKey {
+            record_key,
+            partition_path: partition_path.clone(),
+        };
+        index_deletes.push(doomed.clone());
+        moved_tombstones
+            .entry((partition_path, file_id))
+            .or_default()
+            .push(doomed);
     }
     // A stale in-place marker loses the reader's event-time merge and leaves
     // the stored row, and its index entry, in place.
