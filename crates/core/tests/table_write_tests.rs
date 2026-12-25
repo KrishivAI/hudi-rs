@@ -5736,3 +5736,102 @@ async fn writes_to_a_metadata_only_bootstrap_skeleton_are_refused_before_fencing
         );
     }
 }
+
+/// On a table with auto-generated keys, an upsert that is given the stored key of each row replaces
+/// exactly those rows, equal ones too, and deletes by key in the same commit.
+#[tokio::test]
+async fn test_upsert_by_stored_keys_on_a_table_with_auto_keys() {
+    for table_type in [TableTypeValue::CopyOnWrite, TableTypeValue::MergeOnRead] {
+        let dir = tempdir().unwrap();
+        let mut table = Table::create(dir.path().to_str().unwrap())
+            .with_table_name("t")
+            .with_table_type(table_type.clone())
+            .create()
+            .await
+            .unwrap();
+        let rows = vec![("a", 1), ("a", 1), ("b", 2), ("c", 3)];
+        table.append([batch(rows)]).await.unwrap();
+        let stored = table.read(&ReadOptions::new()).await.unwrap();
+        let mut keys: Vec<(String, String)> = Vec::new();
+        for rows in &stored {
+            let text = |name: &str| {
+                let column = rows.column_by_name(name).unwrap();
+                column
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .unwrap()
+                    .clone()
+            };
+            let (id, key) = (text("id"), text("_hoodie_record_key"));
+            keys.extend((0..rows.num_rows()).map(|i| (id.value(i).into(), key.value(i).into())));
+        }
+        keys.sort();
+        let key = |i: usize| keys[i].1.clone();
+        let options = |record_keys: Vec<String>, deletes: Vec<String>| UpsertOptions {
+            record_keys: Some(record_keys),
+            deletes: deletes
+                .into_iter()
+                .map(|record_key| HoodieKey {
+                    record_key,
+                    partition_path: String::new(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+
+        let new = || [batch(vec![("a", 10), ("b", 20)])];
+        let before = timelines_and_markers(dir.path());
+        let refused = table
+            .upsert_with(new(), options(vec![key(0)], vec![]))
+            .await;
+        assert!(matches!(refused, Err(CoreError::Write(_))), "{refused:?}");
+        assert_eq!(timelines_and_markers(dir.path()), before, "nothing fenced");
+
+        let result = table
+            .upsert_with(
+                // Two rows for one key: the last one stays. The last row is new.
+                [batch(vec![("x", 9), ("a", 10), ("b", 20), ("n", 5)])],
+                options(
+                    vec![key(0), key(0), key(2), "new".to_string()],
+                    vec![key(3)],
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!((result.num_updates, result.num_inserts), (2, 1));
+        let read = table.read(&ReadOptions::new()).await.unwrap();
+        let mut left = rows_by_id(&read);
+        left.sort();
+        let want = [("a", 1), ("a", 10), ("b", 20), ("n", 5)].map(|(id, v)| (id.to_string(), v));
+        assert_eq!(left, want, "{table_type:?}");
+        let mut now: Vec<String> = meta_keys(&read).into_iter().map(|(key, _)| key).collect();
+        now.sort();
+        let mut kept = vec![key(0), key(1), key(2), "new".to_string()];
+        kept.sort();
+        assert_eq!(now, kept, "{table_type:?}: a row keeps its key");
+
+        let gone = table
+            .delete_keys([HoodieKey {
+                record_key: key(1),
+                partition_path: String::new(),
+            }])
+            .await
+            .unwrap();
+        assert_eq!(gone.num_deletes, 1, "{table_type:?}");
+    }
+
+    let dir = tempdir().unwrap();
+    let mut keyed = Table::create(dir.path().to_str().unwrap())
+        .with_table_name("t")
+        .with_record_key_fields(["id"])
+        .create()
+        .await
+        .unwrap();
+    keyed.append([batch(vec![("a", 1)])]).await.unwrap();
+    let options = UpsertOptions {
+        record_keys: Some(vec!["a".to_string()]),
+        ..Default::default()
+    };
+    let refused = keyed.upsert_with([batch(vec![("a", 2)])], options).await;
+    assert!(matches!(refused, Err(CoreError::Write(_))), "{refused:?}");
+}

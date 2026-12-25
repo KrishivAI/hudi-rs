@@ -98,7 +98,7 @@ async fn mor_key_locations(
 pub(super) async fn mor_upsert_batches(
     table: &mut Table,
     batches: &[RecordBatch],
-    options: UpsertOptions,
+    mut options: UpsertOptions,
 ) -> Result<WriteResult> {
     ensure_mor_merge_supported(table)?;
     if options.update_columns.is_some() {
@@ -117,7 +117,8 @@ pub(super) async fn mor_upsert_batches(
     let ordering_fields = event_time_ordering_fields(&table.hudi_configs)?;
     // Derived before the instant is fenced, so input the key generator
     // refuses leaves no timeline trace.
-    let (incoming, tagged_keys) = deduplicate_and_key(table, &incoming, &ordering_fields)?;
+    let given = options.record_keys.take();
+    let (incoming, tagged_keys) = deduplicate_and_key(table, &incoming, given, &ordering_fields)?;
     ensure_no_deleted_key(&tagged_keys, &options.deletes)?;
     let (instant, fencing) = begin_deltacommit(table, "UPSERT").await?;
     let instant_time_millis = crate::write::metadata::instant_millis(&table.hudi_configs, &instant);
@@ -159,6 +160,7 @@ pub(super) async fn mor_upsert_batches(
     let rejected_moves = moved_keys_rejected_by_event_time(
         table,
         &incoming,
+        &tagged_keys,
         &moved_candidates,
         &mor_slice_by_file_id,
         &ordering_fields,
@@ -238,6 +240,7 @@ pub(super) async fn mor_upsert_batches(
     let stale_deletes = moved_keys_rejected_by_event_time(
         table,
         &incoming,
+        &tagged_keys,
         &in_place_deletes,
         &mor_slice_by_file_id,
         &ordering_fields,
@@ -1025,6 +1028,7 @@ async fn mor_delete_copies(
 pub(super) async fn moved_keys_rejected_by_event_time(
     table: &Table,
     incoming: &RecordBatch,
+    incoming_keys: &[HoodieKey],
     moved: &HashMap<String, Vec<String>>, // file_id -> record keys moved from it
     slices: &HashMap<String, crate::file_group::file_slice::FileSlice>,
     ordering_fields: &[String],
@@ -1036,10 +1040,9 @@ pub(super) async fn moved_keys_rejected_by_event_time(
     let Some(ordering_field) = ordering_fields.first() else {
         return Ok(rejected);
     };
-    let incoming_keys = hoodie_keys_for_batch(&table.hudi_configs, incoming, None)?;
     let mut incoming_row_by_key = HashMap::new();
-    for (row, key) in incoming_keys.into_iter().enumerate() {
-        incoming_row_by_key.insert(key.record_key, row);
+    for (row, key) in incoming_keys.iter().enumerate() {
+        incoming_row_by_key.insert(key.record_key.as_str(), row);
     }
     let reader = table
         .create_file_group_reader_with_options(
@@ -1072,7 +1075,7 @@ pub(super) async fn moved_keys_rejected_by_event_time(
             if !wanted.contains(old_key) {
                 continue;
             }
-            let Some(&new_row) = incoming_row_by_key.get(old_key) else {
+            let Some(&new_row) = incoming_row_by_key.get(old_key.as_str()) else {
                 continue;
             };
             if cmp(new_row, old_row) == std::cmp::Ordering::Less {

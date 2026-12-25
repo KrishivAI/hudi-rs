@@ -163,15 +163,18 @@ pub(super) fn deduplicate_input(
 /// `batch` without its duplicate keys, as [`deduplicate_input`] leaves it, and
 /// the keys of the rows it keeps. Partition paths are derived for the kept rows
 /// only: a replaced row is never written, so a partition value the key
-/// generator refuses on it does not fail the write.
+/// generator refuses on it does not fail the write. `given` are the record keys
+/// of the rows when the caller has them (`UpsertOptions::record_keys`).
 pub(super) fn deduplicate_and_key(
     table: &Table,
     batch: &RecordBatch,
+    given: Option<Vec<String>>,
     ordering_fields: &[String],
 ) -> Result<(RecordBatch, Vec<HoodieKey>)> {
-    if batch
-        .column_by_name(MetaField::RecordKey.as_ref())
-        .is_some()
+    if given.is_none()
+        && batch
+            .column_by_name(MetaField::RecordKey.as_ref())
+            .is_some()
     {
         let deduplicated = deduplicate_last_by_key(
             batch,
@@ -183,7 +186,10 @@ pub(super) fn deduplicate_and_key(
         let keys = hoodie_keys_for_batch(&table.hudi_configs, &deduplicated, None)?;
         return Ok((deduplicated, keys));
     }
-    let mut record_keys = batch_record_keys(table, batch)?;
+    let mut record_keys = match given {
+        Some(keys) => keys,
+        None => batch_record_keys(table, batch)?,
+    };
     let (deduplicated, record_keys) = match winner_rows(
         batch,
         record_keys.iter().map(String::as_str),
@@ -397,6 +403,31 @@ pub(super) fn ensure_configured_record_key(table: &Table) -> Result<()> {
             "upsert/delete require hoodie.table.recordkey.fields; auto-generated keys are insert-only"
                 .to_string(),
         ));
+    }
+    Ok(())
+}
+
+/// An upsert finds its rows by the configured record key, or on a table without one by the
+/// keys the caller gives, one per row.
+pub(super) fn ensure_upsert_keys(
+    table: &Table,
+    batches: &[RecordBatch],
+    given: Option<&[String]>,
+) -> Result<()> {
+    let Some(given) = given else {
+        return ensure_configured_record_key(table);
+    };
+    if !configured_record_key_fields(&table.hudi_configs)?.is_empty() {
+        return Err(CoreError::Write(
+            "an upsert takes record keys only on a table with auto-generated keys".to_string(),
+        ));
+    }
+    let rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+    if rows != given.len() {
+        return Err(CoreError::Write(format!(
+            "{} record keys for the {rows} rows of an upsert",
+            given.len()
+        )));
     }
     Ok(())
 }

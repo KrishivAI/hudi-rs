@@ -86,6 +86,11 @@ pub struct UpsertOptions {
     /// Keys deleted by the same commit, as [`Table::delete_keys`] deletes them. None of them may
     /// be a key of the upserted rows.
     pub deletes: Vec<HoodieKey>,
+    /// The record key of each row, in row order over all batches: the stored one of a row that gets
+    /// new values, or a new one. Needed on a table with auto-generated keys, which no row value
+    /// gives, and refused on any other. Of the rows with one key, the same is kept as when the
+    /// values give the key.
+    pub record_keys: Option<Vec<String>>,
 }
 
 /// How a COW rewrite commits: same file-group slice vs replacecommit overwrite.
@@ -286,7 +291,7 @@ pub async fn upsert_batches(
     crate::write::ensure_supported_key_generator(&table.hudi_configs)?;
     table.reload_timeline_for_write().await?;
     let batches = &crate::write::normalize_for_write(table, batches)?;
-    ensure_configured_record_key(table)?;
+    ensure_upsert_keys(table, batches, options.record_keys.as_deref())?;
     if let Some(batch) = batches
         .first()
         .filter(|_| !options.variant_shredding.is_empty())
@@ -333,7 +338,17 @@ pub async fn upsert_batches(
     let input = concat(batches)?;
     // Derived before the instant is fenced, so input the key generator
     // refuses leaves no timeline trace.
-    let input_keys = hoodie_keys_for_batch(&table.hudi_configs, &input, None)?;
+    let (input, input_keys) = match options.record_keys.take() {
+        Some(keys) => {
+            let columns = options.update_columns.as_deref();
+            let ordering_fields = upsert_ordering_fields(&table.hudi_configs, columns)?;
+            deduplicate_and_key(table, &input, Some(keys), &ordering_fields)?
+        }
+        None => {
+            let keys = hoodie_keys_for_batch(&table.hudi_configs, &input, None)?;
+            (input, keys)
+        }
+    };
     ensure_no_deleted_key(&input_keys, &options.deletes)?;
     let (instant, fencing) = begin_rewrite_instant(table, "UPSERT", RewriteKind::Commit).await?;
     let incoming = prepare_batch_for_write_with_keys(
@@ -457,6 +472,7 @@ pub async fn upsert_batches(
     let rejected_moves = moved_keys_rejected_by_event_time(
         table,
         &incoming,
+        &incoming_hoodie_keys,
         &moved_candidates,
         &move_slices,
         &ordering_fields,
@@ -863,7 +879,6 @@ pub async fn delete_keys(table: &mut Table, delete_keys: &[HoodieKey]) -> Result
         ));
     }
     table.reload_timeline_for_write().await?;
-    ensure_configured_record_key(table)?;
     if table.is_mor() {
         return mor_delete_keys(table, delete_keys).await;
     }

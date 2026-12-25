@@ -1125,6 +1125,19 @@ impl Table {
         crate::write::keygen::hoodie_keys_for_batch(&self.hudi_configs, batch, None)
     }
 
+    /// As [`Self::keys_of`] for rows whose record keys the caller has, one per row: an upsert with
+    /// [`UpsertOptions::record_keys`] stores them under these.
+    ///
+    /// # Errors
+    /// Fails for partition values that an upsert would refuse.
+    pub fn keys_with(
+        &self,
+        batch: &RecordBatch,
+        record_keys: Vec<String>,
+    ) -> Result<Vec<crate::index::HoodieKey>> {
+        crate::write::keygen::keys_with_partition_paths(&self.hudi_configs, batch, record_keys)
+    }
+
     /// The rows an upsert of `batches` into an empty table would keep: one per record key. An
     /// overwrite writes its rows as they are, so a caller that wants them combined does that first.
     ///
