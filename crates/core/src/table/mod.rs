@@ -1798,6 +1798,20 @@ impl Table {
             for fs in &mut file_slices {
                 fs.log_files.clear();
             }
+        } else {
+            // As Spark's incremental relation: a merge of what the window wrote, and nothing older (the
+            // log scan leaves out older blocks by itself). With an older base file, a late update would
+            // lose to a base row that the mask then drops, and an update of a key with two base rows would
+            // come out twice. (A bootstrapped base file stays: its reads are refused below.)
+            for fs in &mut file_slices {
+                if fs.log_files.is_empty() {
+                    continue;
+                }
+                fs.base_file.take_if(|base| {
+                    !base.is_metadata_bootstrap_skeleton()
+                        && base.commit_timestamp.as_str() <= start_timestamp
+                });
+            }
         }
         Ok(file_slices)
     }

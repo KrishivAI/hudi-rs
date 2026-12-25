@@ -5835,3 +5835,45 @@ async fn test_upsert_by_stored_keys_on_a_table_with_auto_keys() {
     let refused = keyed.upsert_with([batch(vec![("a", 2)])], options).await;
     assert!(matches!(refused, Err(CoreError::Write(_))), "{refused:?}");
 }
+
+/// An incremental read merges what its window wrote and nothing older, as Spark's does: an update that lost
+/// to the base row is there, and one of a key with two base rows comes out once.
+#[tokio::test]
+async fn test_incremental_read_leaves_out_an_older_base_file() {
+    let dir = tempdir().unwrap();
+    let mut table = Table::create(dir.path().to_str().unwrap())
+        .with_table_name("t")
+        .with_table_type(TableTypeValue::MergeOnRead)
+        .with_record_key_fields(["id"])
+        .with_ordering_fields(["value"])
+        .create()
+        .await
+        .unwrap();
+    let rows = vec![("late", 10), ("twice", 1), ("twice", 1), ("same", 1)];
+    table.append([batch(rows)]).await.unwrap();
+    let first = table.get_timeline().completed_commits[0].clone();
+    let begin = first.completion_timestamp.unwrap_or(first.timestamp);
+    table
+        .upsert([batch(vec![("late", 5), ("twice", 7)])])
+        .await
+        .unwrap();
+    let options = ReadOptions::new()
+        .with_query_type(QueryType::Incremental)
+        .with_start_timestamp(&begin);
+    let mut changed = rows_by_id(&table.read(&options).await.unwrap());
+    changed.sort();
+    assert_eq!(changed, [("late".to_string(), 5), ("twice".to_string(), 7)]);
+    let mut now = rows_by_id(&table.read(&ReadOptions::new()).await.unwrap());
+    now.sort();
+    assert_eq!(now[0], ("late".to_string(), 10));
+
+    // The log file of a commit before the window is as old as the base file: 7 is not in this read.
+    let second = table.get_timeline().completed_commits[1].clone();
+    let begin = second.completion_timestamp.unwrap_or(second.timestamp);
+    table.upsert([batch(vec![("twice", 3)])]).await.unwrap();
+    let options = ReadOptions::new()
+        .with_query_type(QueryType::Incremental)
+        .with_start_timestamp(&begin);
+    let changed = rows_by_id(&table.read(&options).await.unwrap());
+    assert_eq!(changed, [("twice".to_string(), 3)]);
+}
